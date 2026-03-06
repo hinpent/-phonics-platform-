@@ -1,18 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
 
 export async function POST(request: NextRequest) {
   try {
     console.log('=== Login API Called ===');
     
-    // 简单的JSON解析
     const body = await request.json();
     console.log('Request body:', body);
 
-    const { username, password, role } = body;
+    const { username, password } = body;
 
-    // 验证输入
-    if (!username || !password || !role) {
-      console.log('Validation failed');
+    if (!username || !password) {
       return NextResponse.json({
         success: false,
         error: { code: 'VALIDATION_ERROR', message: '缺少必要字段' },
@@ -20,18 +20,17 @@ export async function POST(request: NextRequest) {
       }, { status: 400 });
     }
 
-    // 模拟用户验证
-    const validUsers = {
-      'student1': { role: 'STUDENT' },
-      'teacher1': { role: 'TEACHER' },
-      'parent1': { role: 'PARENT' },
-      'admin1': { role: 'ADMIN' }
-    };
+    // 从数据库查询用户
+    const user = await prisma.user.findUnique({
+      where: { username },
+      include: {
+        studentProfile: true,
+        teacherProfile: true,
+        parentProfile: true,
+      },
+    });
 
-    const validUser = validUsers[username as keyof typeof validUsers];
-    
-    if (!validUser || validUser.role !== role) {
-      console.log('User validation failed:', { username, role, validUser });
+    if (!user) {
       return NextResponse.json({
         success: false,
         error: { code: 'INVALID_CREDENTIALS', message: '用户名或密码错误' },
@@ -39,26 +38,54 @@ export async function POST(request: NextRequest) {
       }, { status: 401 });
     }
 
-    if (password !== 'password123') {
-      console.log('Password validation failed');
+    // 验证密码
+    const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
+
+    if (!isPasswordValid) {
       return NextResponse.json({
         success: false,
-        error: { code: 'INVALID_CREDENTIALS', message: '密码错误' },
+        error: { code: 'INVALID_CREDENTIALS', message: '用户名或密码错误' },
         timestamp: new Date().toISOString(),
       }, { status: 401 });
     }
 
-    console.log('Login successful for:', { username, role });
+    // 检查用户状态
+    if (user.status !== 'ACTIVE') {
+      return NextResponse.json({
+        success: false,
+        error: { code: 'ACCOUNT_DISABLED', message: '账户已被禁用' },
+        timestamp: new Date().toISOString(),
+      }, { status: 403 });
+    }
 
-    // 生成简单的token
-    const token = `fake-token-${username}-${Date.now()}`;
+    console.log('Login successful for:', { username, role: user.role });
+
+    // 生成 JWT token
+    const token = jwt.sign(
+      { userId: user.id, username: user.username, role: user.role },
+      process.env.JWT_SECRET || 'default-secret',
+      { expiresIn: '24h' }
+    );
+
+    // 生成 refresh token
+    const refreshToken = jwt.sign(
+      { userId: user.id, type: 'refresh' },
+      process.env.JWT_SECRET || 'default-secret',
+      { expiresIn: '7d' }
+    );
 
     return NextResponse.json({
       success: true,
       data: {
         token,
-        refreshToken: `refresh-${username}-${Date.now()}`,
-        user: { id: username, username, role, status: 'ACTIVE' },
+        refreshToken,
+        user: {
+          id: user.id,
+          username: user.username,
+          email: user.email,
+          role: user.role,
+          status: user.status,
+        },
         expiresIn: 86400,
       },
       message: '登录成功',
